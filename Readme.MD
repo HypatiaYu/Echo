@@ -1,6 +1,17 @@
 # ECHO — The Fading Chorus
 
 *An ocean you cannot see. A world you must learn to hear.*
+<h1 align="center">E C H O</h1>
+
+<p align="center">
+  <img src="assets/title-screen.gif"
+       width="100%"
+       alt="Echo animated title screen">
+</p>
+
+<p align="center">
+  <i>Explore. Listen. Survive.</i>
+</p>
 
 ## Overview
 
