@@ -309,14 +309,29 @@ let spray=[],breachUp=false;
 function splash(up){if(!ac)return;let t=ac.currentTime,dur=up?2.1:.65,n=ac.createBuffer(1,Math.floor(ac.sampleRate*dur),ac.sampleRate),a=n.getChannelData(0),low=0;for(let i=0;i<a.length;i++){let x=i/ac.sampleRate,r=Math.random()*2-1;low=.94*low+.06*r;let env=Math.min(1,x/.025)*Math.exp(-x*(up?2.1:6));a[i]=(r*.48+low*2.2)*env*(.7+.3*Math.sin(x*39)**2);}let src=ac.createBufferSource(),f=ac.createBiquadFilter(),gain=ac.createGain();src.buffer=n;f.type='lowpass';f.frequency.setValueAtTime(up?6500:2200,t);f.frequency.exponentialRampToValueAtTime(450,t+dur);gain.gain.value=up?.65:.24;src.connect(f).connect(gain).connect(ac.destination);src.start();if(up){let o=ac.createOscillator(),v=ac.createGain();o.frequency.setValueAtTime(85,t);o.frequency.exponentialRampToValueAtTime(28,t+.4);v.gain.setValueAtTime(.19,t);v.gain.exponentialRampToValueAtTime(.001,t+.45);o.connect(v).connect(ac.destination);o.start();o.stop(t+.46);}}
 function startSpray(up){breachUp=up;spray=Array.from({length:up?250:65},()=>({x:(Math.random()-.5)*.48,vx:(Math.random()-.5)*1.15,vy:-(.25+Math.random()*1.05),size:1+Math.random()*5,life:.65+Math.random()*1.3,delay:Math.random()*.17}));}
 const fallbackCloudCanvas=document.createElement('canvas');
-let fallbackCloudTime=-Infinity;
+// Volumetric fallback: same world-space cloud slab and optical integration as WebGPU.
+function fallbackCloudDensity(x,y,z,t){
+ const h=(y-78)/48;if(h<=0||h>=1)return 0;
+ const u=x*.014-t*.018+h*.18,v=z*.014-t*.007+h*.09;
+ const sm=(a,b,x)=>{let k=clamp((x-a)/(b-a),0,1);return k*k*(3-2*k);};
+ const weather=terrainNoise(u*.32+7,v*.32+3),profile=sm(0,.16,h)*(1-sm(.42+.36*weather,1,h));
+ const q=x*.014-t*.018+h*13*.014,r=z*.014-t*.007+h*6*.014;
+ const shape=.55*terrainNoise(q,r)+.28*terrainNoise(q*2.03,r*2.03)+.12*terrainNoise(q*4.1,r*4.1)+.05*terrainNoise(q*8.2,r*8.2);
+ const k=Math.floor(h*5),f=h*5-k,w=f*f*(3-2*f),detail=terrainNoise(u*4+k*17.3,v*4+k*9.1)*(1-w)+terrainNoise(u*4+(k+1)*17.3,v*4+(k+1)*9.1)*w;
+ return profile*sm(.37+.11*weather,.69,shape-(1-detail)*.12);
+}
 function drawFallbackClouds(now){
- const cw=160,ch=Math.max(40,Math.round(cw*H/W));
- if(fallbackCloudCanvas.width!==cw||fallbackCloudCanvas.height!==ch){fallbackCloudCanvas.width=cw;fallbackCloudCanvas.height=ch;fallbackCloudTime=-Infinity;}
- if(now-fallbackCloudTime>90){fallbackCloudTime=now;const ctx=fallbackCloudCanvas.getContext('2d'),im=ctx.createImageData(cw,ch),b=basis(),f=Math.min(W,H)*.9,t=now*.001;
- for(let j=0;j<ch;j++)for(let i=0;i<cw;i++){const x=((i+.5)/cw*W-W/2)/f,y=(H*.46-(j+.5)/ch*H)/f;const r=b[2].map((v,k)=>v+x*b[0][k]+y*b[1][k]);const len=Math.hypot(...r),ry=r[1]/len;if(ry<=.005)continue;const d=Math.max(0,95-cam[1])/Math.max(.025,ry),u=(cam[0]+r[0]/len*d)*.014-t*.018,v=(cam[2]+r[2]/len*d)*.014-t*.007;const n=.55*terrainNoise(u,v)+.28*terrainNoise(u*2.03,v*2.03)+.12*terrainNoise(u*4.1,v*4.1)+.05*terrainNoise(u*8.2,v*8.2);let a=clamp((n-.34)/.25,0,1);a=a*a*(3-2*a)*clamp((ry-.005)/.06,0,1);const k=(j*cw+i)*4;im.data[k]=235;im.data[k+1]=239;im.data[k+2]=242;im.data[k+3]=Math.round(a*245);}
- ctx.putImageData(im,0,0);}
- g.drawImage(fallbackCloudCanvas,0,0,W,H);
+ const cw=96,ch=Math.max(24,Math.round(cw*H/W));
+ if(fallbackCloudCanvas.width!==cw||fallbackCloudCanvas.height!==ch){fallbackCloudCanvas.width=cw;fallbackCloudCanvas.height=ch;}
+ const ctx=fallbackCloudCanvas.getContext('2d'),im=ctx.createImageData(cw,ch),b=basis(),eye=viewEye(now),f=Math.min(W,H)*.9,t=now*.001;
+ for(let j=0;j<ch;j++)for(let i=0;i<cw;i++){
+ const x=((i+.5)/cw*W-W/2)/f,y=(H*.46-(j+.5)/ch*H)/f,r=b[2].map((v,k)=>v+x*b[0][k]+y*b[1][k]),len=Math.hypot(...r);for(let k=0;k<3;k++)r[k]/=len;
+ if(Math.abs(r[1])<.00001)continue;const a0=(78-eye[1])/r[1],a1=(126-eye[1])/r[1],start=Math.max(0,Math.min(a0,a1)),end=Math.min(1600,Math.max(a0,a1));if(end<=start)continue;
+ const ds=Math.max(5,(end-start)/20);let trans=1,R=0,G=0,B=0;const solar=r[1]*.642788+r[2]*.766044,phase=.7975/Math.pow(Math.max(.1,1.2025-.9*solar),1.5);
+ for(let d=start;d<end&&trans>.015;d+=ds){const span=Math.min(ds,end-d),m=d+span*.5,px=eye[0]+r[0]*m,py=eye[1]+r[1]*m,pz=eye[2]+r[2]*m,k=clamp((m-650)/950,0,1),density=fallbackCloudDensity(px,py,pz,t)*(1-k*k*(3-2*k));if(density<=0)continue;
+ const direct=Math.exp(-1.19*(fallbackCloudDensity(px,py+5.785,pz+6.894,t)+fallbackCloudDensity(px,py+14.784,pz+17.619,t))),a=1-Math.exp(-density*span*.085),l=direct*(.65+.22*phase),w=trans*a;R+=w*(.40+.60*l);G+=w*(.49+.53*l);B+=w*(.61+.40*l);trans*=1-a;}
+ const a=1-trans,k=(j*cw+i)*4;if(a>.001){im.data[k]=255*R/a;im.data[k+1]=255*G/a;im.data[k+2]=255*B/a;im.data[k+3]=255*a;}
+ }ctx.putImageData(im,0,0);g.drawImage(fallbackCloudCanvas,0,0,W,H);
 }
 function waterScene(now){let eye=viewEye(now),above=eye[1]>=waterLevel(now),depth=Math.max(0,waterLevel(now)-eye[1]),horizon=H*.46+Math.tan(pitch)*Math.min(W,H)*.9;let badge=$('waterState');badge.hidden=!running;if(running){badge.classList.toggle('air',above);badge.innerHTML=above?'ABOVE WATER<small>'+(keys.b?'Breathing fresh air':'Hold B to breathe')+' · E to dive</small>':'UNDERWATER<small>'+depth.toFixed(1)+' m · '+(depth<200?'Sunlight zone':depth<1000?'Twilight zone':depth<3000?'Midnight zone':'Abyssal zone')+' · Q to rise</small><small>Seabed: '+Math.round(20-floorY(cam[0],cam[2])).toLocaleString()+' m · '+(Math.hypot(cam[0],cam[2])<45?'Starting shelf · swim east or west for deeper water':Math.hypot(cam[0],cam[2])<90?'Continental shelf':Math.hypot(cam[0],cam[2])<175?'Continental slope':'Open ocean')+'</small>';if(surfacePrevious===null)surfacePrevious=above;if(above!==surfacePrevious){surfaceFlash=now;startSpray(above);splash(above);surfacePrevious=above;}}
 if(above||(!gpuTerrain&&depth<.65)){let sky=g.createLinearGradient(0,0,0,H);sky.addColorStop(0,'#769ebd');sky.addColorStop(.65,'#d6e6e5');sky.addColorStop(1,'#f4e6ce');g.fillStyle=sky;g.fillRect(0,0,W,H);let sd=echoLighting.sun,sp=project(cam.map((v,i)=>v+sd[i]*1000),basis());if(sp){let rr=Math.max(3,Math.min(W,H)*.009),glow=g.createRadialGradient(sp[0],sp[1],0,sp[0],sp[1],rr*7);glow.addColorStop(0,'#fff4c9');glow.addColorStop(1,'#fff4c900');g.fillStyle=glow;g.fillRect(sp[0]-rr*7,sp[1]-rr*7,rr*14,rr*14);g.fillStyle='#fff9df';g.beginPath();g.arc(sp[0],sp[1],rr,0,Math.PI*2);g.fill();}if(!gpuTerrain)drawFallbackClouds(now);let y=clamp(horizon,0,H);let sea=g.createLinearGradient(0,y,0,Math.max(y+1,H));sea.addColorStop(0,'#528c9c');sea.addColorStop(1,'#123c50');g.fillStyle=sea;g.fillRect(0,y,W,H-y);g.strokeStyle='#d7f5ed';g.beginPath();for(let x=0;x<=W;x+=5){let yy=y+Math.sin(x*.025+now*.003)*2;x?g.lineTo(x,yy):g.moveTo(x,yy)}g.stroke();for(let i=1;i<16;i++){let yy=y+(H-y)*Math.pow(i/16,2);g.strokeStyle='rgba(100,165,178,.12)';g.beginPath();for(let x=0;x<=W;x+=12){let v=yy+Math.sin(x*.02+i+now*.002)*i*.22;x?g.lineTo(x,v):g.moveTo(x,v)}g.stroke();}}
@@ -354,7 +369,7 @@ function entryFoam(now,b){if(!running){surfaceFoam.length=0;return;}let eye=view
  let depth=Math.max(0,waveHeight(eye[0],eye[2],t)-eye[1]);g.globalAlpha=.76*Math.pow(1-age/f.life,1.6)*Math.exp(-depth*.065-distance*.012);g.fillStyle=depth>0?'#b9e4df':'#e8f4ef';g.beginPath();q.forEach((v,j)=>j?g.lineTo(v[0],v[1]):g.moveTo(v[0],v[1]));g.closePath();g.fill();}
  g.restore();}
 
-function drawSand(b){let cx=cam[0],cz=cam[2];if(shoreDistance(cx,cz)>45)return;let faces=[],step=1.5,span=42;function vertex(x,z){let d=shoreDistance(x,z),inside=land(x,z),r=region(x,z);if(![0,3,4].includes(r)||d>34)return null;let y=floorY(x,z);return [x,y,z];}function clip(poly){let out=[];for(let i=0;i<poly.length;i++){let a=poly[i],c=poly[(i+1)%poly.length],da=dot(a.map((v,j)=>v-cam[j]),b[2])-.55,dc=dot(c.map((v,j)=>v-cam[j]),b[2])-.55;if(da>=0)out.push(a);if((da>=0)!=(dc>=0)){let t=da/(da-dc);out.push(a.map((v,j)=>v+(c[j]-v)*t));}}return out;}let x0=Math.floor(cx/step)*step,z0=Math.floor(cz/step)*step;for(let x=x0-span;x<x0+span;x+=step)for(let z=z0-span;z<z0+span;z+=step){let v=[vertex(x,z),vertex(x+step,z),vertex(x+step,z+step),vertex(x,z+step)];if(v.some(a=>!a))continue;for(let ids of [[0,1,2],[0,2,3]]){let tri=ids.map(i=>v[i]),y=tri.reduce((a,p)=>a+p[1],0)/3,dist=Math.hypot(x-cx,z-cz),q=clip(tri).map(p=>project(p,b));if(q.length<3||q.some(p=>!p)||q.every(p=>p[0]<0)||q.every(p=>p[0]>W)||q.every(p=>p[1]<0)||q.every(p=>p[1]>H))continue;let dry=y>=20,light=Math.max(.15,1-dist/65),grain=Math.sin(x*19.7+z*12.3)*7;let rgb=dry?[184,155,112]:[85,113,104];if(!dry&&cam[1]>=waterLevel())rgb=[113,137,125];let col=rgb.map(v=>Math.round((v*light+grain)*(dry?1:.05+.95*Math.exp(-Math.max(0,20-y)/10-Math.max(0,20-cam[1])/25)))).map(v=>Math.max(0,v));faces.push({q,z:q.reduce((a,p)=>a+p[2],0)/q.length,col,dry});}}faces.sort((a,b)=>b.z-a.z);g.save();for(let f of faces){g.beginPath();f.q.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();g.fillStyle='rgb('+f.col.join(',')+')';g.fill();g.strokeStyle=g.fillStyle;g.lineWidth=.7;g.stroke();}g.restore();}
+function drawSand(b){let cx=cam[0],cz=cam[2];if(shoreDistance(cx,cz)>45)return;let faces=[],step=1.5,span=42;function vertex(x,z){let d=shoreDistance(x,z),inside=land(x,z),r=region(x,z);if(![0,3,4].includes(r)||d>34)return null;let y=floorY(x,z);return [x,y,z];}function clip(poly){let out=[];for(let i=0;i<poly.length;i++){let a=poly[i],c=poly[(i+1)%poly.length],da=dot(a.map((v,j)=>v-cam[j]),b[2])-.55,dc=dot(c.map((v,j)=>v-cam[j]),b[2])-.55;if(da>=0)out.push(a);if((da>=0)!=(dc>=0)){let t=da/(da-dc);out.push(a.map((v,j)=>v+(c[j]-v)*t));}}return out;}let x0=Math.floor(cx/step)*step,z0=Math.floor(cz/step)*step;for(let x=x0-span;x<x0+span;x+=step)for(let z=z0-span;z<z0+span;z+=step){let v=[vertex(x,z),vertex(x+step,z),vertex(x+step,z+step),vertex(x,z+step)];if(v.some(a=>!a))continue;for(let ids of [[0,1,2],[0,2,3]]){let tri=ids.map(i=>v[i]),y=tri.reduce((a,p)=>a+p[1],0)/3,dist=Math.hypot(x-cx,z-cz),q=clip(tri).map(p=>project(p,b));if(q.length<3||q.some(p=>!p)||q.every(p=>p[0]<0)||q.every(p=>p[0]>W)||q.every(p=>p[1]<0)||q.every(p=>p[1]>H))continue;let dry=y>=20,light=Math.max(.15,1-dist/65),grain=Math.sin(x*19.7+z*12.3)*7;let wet=1-Math.max(0,Math.min(1,(y-20)/1.8));let rgb=[105-48*wet,98-45*wet,83-38*wet];if(!dry&&cam[1]>=waterLevel())rgb=[58,66,61];let col=rgb.map(v=>Math.round((v*light+grain)*(dry?1:.05+.95*Math.exp(-Math.max(0,20-y)/10-Math.max(0,20-cam[1])/25)))).map(v=>Math.max(0,v));faces.push({q,z:q.reduce((a,p)=>a+p[2],0)/q.length,col,dry});}}faces.sort((a,b)=>b.z-a.z);g.save();for(let f of faces){g.beginPath();f.q.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();g.fillStyle='rgb('+f.col.join(',')+')';g.fill();g.strokeStyle=g.fillStyle;g.lineWidth=.7;g.stroke();}g.restore();}
 function waterOverlay(now){let t=(now-surfaceFlash)/1000;if(!surfaceFlash||t>2.2)return;g.save();let y=clamp(H*.46+Math.tan(pitch)*Math.min(W,H)*.9,H*.15,H*.85);if(breachUp){for(let i=0;i<5;i++){let r=(t*1.1+i*.045)*W;g.strokeStyle=`rgba(224,250,255,${Math.max(0,.55-t*.28)*(1-i*.12)})`;g.lineWidth=2+i*.7;g.beginPath();g.ellipse(W*.5,y+H*.17,r+1,Math.max(1,r*.18),0,0,Math.PI*2);g.stroke();}for(let i=0;i<36;i++){let x=W*(.5+Math.sin(i*2.39)*(.12+t*.3)),yy=y+H*.15+Math.cos(i*3.7)*H*.07;g.fillStyle=`rgba(235,253,255,${Math.max(0,.45-t*.23)})`;g.beginPath();g.ellipse(x,yy,8+t*18,3+t*5,0,0,Math.PI*2);g.fill();}}for(let p of spray){let u=t-p.delay;if(u<0||u>p.life)continue;let x=W*(.5+p.x+p.vx*u),yy=y+H*(.18+p.vy*u+.85*u*u);g.globalAlpha=Math.max(0,1-u/p.life)*.85;g.strokeStyle='#e1f8ff';g.lineWidth=p.size*.65;g.beginPath();g.moveTo(x,yy);g.lineTo(x-p.vx*W*.018,yy-(p.vy+1.7*u)*H*.018);g.stroke();}g.globalAlpha=1;g.fillStyle=`rgba(215,248,255,${Math.max(0,.32-t*.65)})`;g.fillRect(0,0,W,H);g.restore();}
 // Cosmetic world-space bubbles; never modify sonar or collision state.
 const bubbles=[];let bubbleClock=0, bubbleAbove=null;
@@ -395,9 +410,64 @@ async function initGPU(){try{
 
  fn beachDistance(p:vec2f)->f32 {let coast=array<vec2f,40>(vec2f(-187.692308,226.153846),vec2f(-166.153846,244.615385),vec2f(-181.538462,263.076923),vec2f(-155.384615,272.307692),vec2f(-144.615385,300.000000),vec2f(-127.692308,276.923077),vec2f(-109.230769,301.538462),vec2f(-90.769231,283.076923),vec2f(-103.076923,256.923077),vec2f(-69.230769,258.461538),vec2f(-50.769231,280.000000),vec2f(-26.153846,266.153846),vec2f(-3.076923,284.615385),vec2f(23.076923,270.769231),vec2f(40.000000,287.692308),vec2f(56.923077,266.153846),vec2f(84.615385,272.307692),vec2f(100.000000,253.846154),vec2f(129.230769,252.307692),vec2f(143.076923,229.230769),vec2f(173.846154,223.076923),vec2f(160.000000,201.538462),vec2f(178.461538,184.615385),vec2f(153.846154,169.230769),vec2f(143.076923,146.153846),vec2f(110.769231,133.846154),vec2f(80.000000,118.461538),vec2f(50.769231,115.384615),vec2f(21.538462,98.461538),vec2f(-9.230769,95.384615),vec2f(-36.923077,109.230769),vec2f(-67.692308,110.769231),vec2f(-90.769231,127.692308),vec2f(-120.000000,129.230769),vec2f(-138.461538,146.153846),vec2f(-166.153846,149.230769),vec2f(-153.846154,169.230769),vec2f(-187.692308,176.923077),vec2f(-203.076923,193.846154),vec2f(-173.846154,206.153846));var d=1e6;var inside=false;for(var j=0u;j<40u;j++){let a=coast[j];let b=coast[(j+1u)%40u];let e=b-a;let q=p-a;d=min(d,length(q-e*clamp(dot(q,e)/dot(e,e),0.,1.)));if((a.y>p.y)!=(b.y>p.y)){if(p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x){inside=!inside;}}}return select(d,-d,inside);}
  fn beachSurf(d:f32,p:vec2f,t:f32)->vec3f {let phase=1.65*sqrt(max(0.,d)+1.)+t*1.35+ .32*sin(p.x*.13+p.y*.11);let crest=pow(.5+.5*cos(phase),8.);let wash=.65+.65*sin(t*1.35+.32*sin(p.x*.13+p.y*.11));let lace=.45+.55*cloudNoise(p*.9+vec2f(t*.15,0.));let breaker=crest*exp(-max(0.,d)*.065)*smoothstep(-2.,0.,d)*lace;let edge=exp(-pow((d+wash)/.38,2.))*lace;return vec3f(clamp(breaker+edge,0.,1.),wash,crest);}
+
+ fn coastalSediment(p:vec2f)->vec3f {
+ let mineral=cloudNoise(p*.19)*.65+cloudNoise(p*1.7)*.35;
+ let grains=cloudNoise(p*18.);
+ return mix(vec3f(.105,.102,.091),vec3f(.34,.30,.24),mineral)*(.86+.28*grains);
+ }
+ fn coastalWet(p:vec3f,t:f32)->f32 {
+ let h=p.y-20.;let reach=.55+.35*cloudNoise(p.xz*.17);
+ let damp=1.-smoothstep(.05,reach+1.1,h);
+ let wash=1.-smoothstep(-.08,.45,p.y-surfaceY(p.xz,t));
+ return max(damp*.82,wash);
+ }
+ fn coastalMaterial(p:vec3f,t:f32)->vec3f {
+ return coastalSediment(p.xz)*mix(1.,.48,coastalWet(p,t));
+ }
  fn cloudField(p:vec2f,t:f32)->f32{let q=p*.014-vec2f(t*.018,t*.007);return .55*cloudNoise(q)+.28*cloudNoise(q*2.03)+.12*cloudNoise(q*4.1)+.05*cloudNoise(q*8.2);}
- fn cloudSun(p:vec2f,t:f32)->f32{return 1.-.72*smoothstep(.43,.72,cloudField(p+vec2f(0.,89.38),t));}
- fn oceanSky(ray:vec3f,origin:vec3f,t:f32)->vec3f{let r=normalize(ray);let y=max(.025,r.y);let base=mix(vec3f(.72,.82,.86),vec3f(.19,.40,.65),pow(y,.45));let p=origin.xz+r.xz*(max(0.,95.-origin.y)/y);let density=smoothstep(.34,.59,cloudField(p,t))*smoothstep(.005,.065,max(0.,r.y));let shade=cloudField(p+vec2f(0.,11.),t);let cloud=mix(vec3f(.43,.51,.59),vec3f(1.,.98,.91),smoothstep(.36,.68,1.-shade));let solar=dot(r,vec3f(0.,.642788,.766044));let disc=smoothstep(.99986,.99996,solar);let halo=pow(max(0.,solar),180.);let haze=pow(max(0.,solar),12.);return mix(base,cloud,density)+vec3f(1.,.85,.59)*(disc*3.5+halo*.32+haze*.09)*(1.-density*.93);}
+ fn cloudDensity(p:vec3f,t:f32)->f32 {
+ let h=(p.y-78.)/48.;
+ if(h<=0. || h>=1.){return 0.;}
+ let q=p.xz*.014-vec2f(t*.018,t*.007)+vec2f(h*.18,h*.09);
+ let weather=cloudNoise(q*.32+vec2f(7.,3.));
+ let profile=smoothstep(0.,.16,h)*(1.-smoothstep(mix(.42,.78,weather),1.,h));
+ let shape=cloudField(p.xz+vec2f(h*13.,h*6.),t);
+ // Height-varying noise slices form a continuous three-dimensional field.
+ let z=h*5.;let k=floor(z);let f=fract(z);let u=f*f*(3.-2.*f);
+ let detail=mix(cloudNoise(q*4.+vec2f(k*17.3,k*9.1)),cloudNoise(q*4.+vec2f((k+1.)*17.3,(k+1.)*9.1)),u);
+ return profile*smoothstep(mix(.37,.48,weather),.69,shape-(1.-detail)*.12);
+ }
+ fn cloudSun(p:vec2f,t:f32)->f32 {
+ let sun=vec3f(0.,.642788,.766044);var tau=0.;
+ for(var j=0;j<4;j++){let h=78.+(f32(j)+.5)*12.;tau+=cloudDensity(vec3f(p.x,0.,p.y)+sun*(h/sun.y),t)*12./sun.y*.085;}
+ return .18+.82*exp(-tau);
+ }
+ fn oceanSky(ray:vec3f,origin:vec3f,t:f32)->vec3f {
+ let r=normalize(ray);let y=max(.025,r.y);let sun=vec3f(0.,.642788,.766044);
+ let base=mix(vec3f(.72,.82,.86),vec3f(.19,.40,.65),pow(y,.45));
+ let solar=dot(r,sun);let disc=smoothstep(.99986,.99996,solar);let halo=pow(max(0.,solar),180.);let haze=pow(max(0.,solar),12.);
+ let clear=base+vec3f(1.,.85,.59)*(disc*3.5+halo*.32+haze*.09);
+ if(abs(r.y)<0.00001){return clear;}
+ let slabA=(78.-origin.y)/r.y;let slabB=(126.-origin.y)/r.y;
+ let start=max(0.,min(slabA,slabB));let end=min(1600.,max(slabA,slabB));
+ if(end<=start){return clear;}
+ // Fixed world-distance sampling with a smoothly weighted final segment.
+ let ds=max(4.,(end-start)/48.);var trans=1.;var light=vec3f(0.);
+ let g=.45;let phase=(1.-g*g)/pow(max(.1,1.+g*g-2.*g*solar),1.5);
+ for(var j=0;j<48;j++){
+ let aDist=start+f32(j)*ds;let span=min(ds,end-aDist);if(span<=0.){break;}
+ let mid=aDist+span*.5;let p=origin+r*mid;let d=cloudDensity(p,t)*(1.-smoothstep(650.,1600.,mid));
+ if(d>0.){
+ let tau=(cloudDensity(p+sun*9.,t)+cloudDensity(p+sun*23.,t))*14.*.085;
+ let direct=exp(-tau);let a=1.-exp(-d*span*.085);
+ let shade=vec3f(.40,.49,.61)+vec3f(.60,.53,.40)*direct*(.65+.22*phase);
+ light+=trans*a*shade;trans*=1.-a;
+ if(trans<.015){break;}
+ }
+ }
+ return light+trans*clear;
+ }
  fn shaft(q:vec2f,t:f32,h:f32)->f32 {
  // Localized surface entry points, not infinite horizontal curtains.
  let cell=floor(q/18.);
@@ -429,7 +499,7 @@ async function initGPU(){try{
  let k=i.data.y;let base=select(select(vec3f(.12,.25,.28),vec3f(.25,.30,.32),k>.5),vec3f(.10,.35,.23),k>1.5);
  let eyeDepth=max(0.,20.-u.eye.y);let t=u.screen.z;let depth=max(0.,surfaceY(i.world.xz,t)-i.world.y);
  let airSun=vec3f(0.,.642788,.766044);let sunDir=select(-refract(-airSun,vec3f(0.,1.,0.),1./1.333),airSun,i.world.y>=20.);let qSand=i.world.xz;let detailFade=1.-smoothstep(.15,.65,length(fwidth(qSand)));let ripplePhase=dot(qSand,vec2f(3.4,1.7))+cloudNoise(qSand*.32)*3.;let rippleSlope=cos(ripplePhase)*.13;let grainSlope=vec2f(cloudNoise(qSand*12.+vec2f(.3,0.))-cloudNoise(qSand*12.-vec2f(.3,0.)),cloudNoise(qSand*12.+vec2f(0.,.3))-cloudNoise(qSand*12.-vec2f(0.,.3)));let sandWeight= smoothstep(.55,.95,abs(normalize(i.normal).y));let perturb=(grainSlope*.22+vec2f(1.,.5)*rippleSlope)*detailFade*sandWeight;let n=normalize(i.normal+vec3f(perturb.x,0.,perturb.y));let diffuse=.15+.85*max(0.,dot(n,sunDir));
- let slope=1.-abs(normalize(i.normal).y);let sediment=mix(vec3f(.27,.26,.21),vec3f(.52,.44,.31),cloudNoise(i.world.xz*.45));let basalt=vec3f(.14,.23,.23);let ground=mix(sediment,basalt,smoothstep(.12,.65,slope));let material=select(base,ground,k<.5);let absorption=vec3f(.075,.034,.022);let sun=exp(-absorption*depth/sunDir.y)*cloudSun(i.world.xz,t);
+ let slope=1.-abs(normalize(i.normal).y);let sediment=coastalMaterial(i.world,t);let basalt=vec3f(.14,.23,.23);let ground=mix(sediment,basalt,smoothstep(.12,.65,slope));let material=select(base,ground,k<.5);let absorption=vec3f(.075,.034,.022);let sun=exp(-absorption*depth/sunDir.y)*cloudSun(i.world.xz,t);
  let caustic=waveCaustic(i.world,t);let strata=abs(sin(i.world.y*2.7+sin(i.world.z*.73)*.8+i.world.x*.19));let cracks=smoothstep(.02,.16,abs(sin(i.world.z*1.6+floor(i.world.y*.65)*1.7+i.world.x*.42)));let grain=(.88+.12*cloudNoise(i.world.xz*9.))*(.72+.18*sin(i.world.x*8.1+sin(i.world.z*9.3)+i.world.y*7.)+.10*cos(i.world.y*19.+sin(i.world.x*3.)))*mix(1.,(.55+.45*smoothstep(.03,.22,strata))*(.68+.32*cracks),slope);
  let ray=i.world-u.eye.xyz;let distance=length(ray);let direction=ray/max(distance,.001);
  let extinction=vec3f(.055,.027,.021)+eyeDepth*.00035;let transmission=exp(-extinction*distance);
@@ -440,7 +510,16 @@ async function initGPU(){try{
  let ambient=material*grain*(vec3f(.012)+sun*diffuse*2.1)+sun*vec3f(.45,.85,.75)*caustic*diffuse;
  let acoustic=(base*.18+vec3f(.32,.95,.92)*line*1.6)*echo;
  let lit=(ambient*select(.28,1.,u.eye.y>=19.5)+acoustic)*transmission+scatter*select(.65,1.,u.eye.y>=19.5);var mapped=vec3f(1.)-exp(-lit*1.35);
- if(k<.5 && abs(i.world.y-20.)<12.){let sd=beachDistance(i.world.xz);let surf=beachSurf(sd,i.world.xz,t);let sandMask=(1.-smoothstep(12.,35.,abs(sd)))*(1.-smoothstep(.22,.7,slope));let wet=1.-smoothstep(surf.y,surf.y+1.5,i.world.y-20.);let sand=mix(vec3f(.58,.49,.35),vec3f(.30,.29,.23),wet)*(.78+.22*grain);let shallow=mix(vec3f(.12,.43,.43),sand,exp(-depth*.38));let coastal=mix(shallow,sand,smoothstep(-.2,.2,i.world.y-20.));let froth=surf.x*(1.-smoothstep(.2,1.8,abs(i.world.y-20.)));let beachColor=mix(coastal,vec3f(.85,.94,.91),froth*.85)*(.65+.35*cloudSun(i.world.xz,t));if(u.eye.y>=surfaceY(u.eye.xz,t)){mapped=mix(mapped,beachColor,sandMask*(1.-echo*.65));}else{mapped=mix(mapped,beachColor*transmission+scatter,sandMask*.38*(1.-echo));}}
+ if(k<.5 && abs(i.world.y-20.)<12.){
+ let sd=beachDistance(i.world.xz);let surf=beachSurf(sd,i.world.xz,t);
+ let sandMask=(1.-smoothstep(12.,35.,abs(sd)))*(1.-smoothstep(.22,.7,slope));
+ let wet=coastalWet(i.world,t);let sand=coastalMaterial(i.world,t);
+ let halfVec=normalize(sunDir-viewRay);let sheen=pow(max(0.,dot(n,halfVec)),48.)*wet*.13;
+ let beachLight=sand*(.28+1.65*diffuse*cloudSun(i.world.xz,t))+vec3f(sheen)*cloudSun(i.world.xz,t);
+ let froth=surf.x*(1.-smoothstep(.08,.65,abs(i.world.y-surfaceY(i.world.xz,t))));
+ let beachColor=mix(vec3f(1.)-exp(-beachLight*1.35),vec3f(.85,.94,.91),froth*.55);
+ if(u.eye.y>=surfaceY(u.eye.xz,t)){mapped=mix(mapped,beachColor,sandMask*(1.-echo*.65));}
+ }
  return vec4f(mapped,1.);
 
  }
@@ -474,9 +553,64 @@ async function initGPU(){try{
 
  fn beachDistance(p:vec2f)->f32 {let coast=array<vec2f,40>(vec2f(-187.692308,226.153846),vec2f(-166.153846,244.615385),vec2f(-181.538462,263.076923),vec2f(-155.384615,272.307692),vec2f(-144.615385,300.000000),vec2f(-127.692308,276.923077),vec2f(-109.230769,301.538462),vec2f(-90.769231,283.076923),vec2f(-103.076923,256.923077),vec2f(-69.230769,258.461538),vec2f(-50.769231,280.000000),vec2f(-26.153846,266.153846),vec2f(-3.076923,284.615385),vec2f(23.076923,270.769231),vec2f(40.000000,287.692308),vec2f(56.923077,266.153846),vec2f(84.615385,272.307692),vec2f(100.000000,253.846154),vec2f(129.230769,252.307692),vec2f(143.076923,229.230769),vec2f(173.846154,223.076923),vec2f(160.000000,201.538462),vec2f(178.461538,184.615385),vec2f(153.846154,169.230769),vec2f(143.076923,146.153846),vec2f(110.769231,133.846154),vec2f(80.000000,118.461538),vec2f(50.769231,115.384615),vec2f(21.538462,98.461538),vec2f(-9.230769,95.384615),vec2f(-36.923077,109.230769),vec2f(-67.692308,110.769231),vec2f(-90.769231,127.692308),vec2f(-120.000000,129.230769),vec2f(-138.461538,146.153846),vec2f(-166.153846,149.230769),vec2f(-153.846154,169.230769),vec2f(-187.692308,176.923077),vec2f(-203.076923,193.846154),vec2f(-173.846154,206.153846));var d=1e6;var inside=false;for(var j=0u;j<40u;j++){let a=coast[j];let b=coast[(j+1u)%40u];let e=b-a;let q=p-a;d=min(d,length(q-e*clamp(dot(q,e)/dot(e,e),0.,1.)));if((a.y>p.y)!=(b.y>p.y)){if(p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x){inside=!inside;}}}return select(d,-d,inside);}
  fn beachSurf(d:f32,p:vec2f,t:f32)->vec3f {let phase=1.65*sqrt(max(0.,d)+1.)+t*1.35+ .32*sin(p.x*.13+p.y*.11);let crest=pow(.5+.5*cos(phase),8.);let wash=.65+.65*sin(t*1.35+.32*sin(p.x*.13+p.y*.11));let lace=.45+.55*cloudNoise(p*.9+vec2f(t*.15,0.));let breaker=crest*exp(-max(0.,d)*.065)*smoothstep(-2.,0.,d)*lace;let edge=exp(-pow((d+wash)/.38,2.))*lace;return vec3f(clamp(breaker+edge,0.,1.),wash,crest);}
+
+ fn coastalSediment(p:vec2f)->vec3f {
+ let mineral=cloudNoise(p*.19)*.65+cloudNoise(p*1.7)*.35;
+ let grains=cloudNoise(p*18.);
+ return mix(vec3f(.105,.102,.091),vec3f(.34,.30,.24),mineral)*(.86+.28*grains);
+ }
+ fn coastalWet(p:vec3f,t:f32)->f32 {
+ let h=p.y-20.;let reach=.55+.35*cloudNoise(p.xz*.17);
+ let damp=1.-smoothstep(.05,reach+1.1,h);
+ let wash=1.-smoothstep(-.08,.45,p.y-surfaceY(p.xz,t));
+ return max(damp*.82,wash);
+ }
+ fn coastalMaterial(p:vec3f,t:f32)->vec3f {
+ return coastalSediment(p.xz)*mix(1.,.48,coastalWet(p,t));
+ }
  fn cloudField(p:vec2f,t:f32)->f32{let q=p*.014-vec2f(t*.018,t*.007);return .55*cloudNoise(q)+.28*cloudNoise(q*2.03)+.12*cloudNoise(q*4.1)+.05*cloudNoise(q*8.2);}
- fn cloudSun(p:vec2f,t:f32)->f32{return 1.-.72*smoothstep(.43,.72,cloudField(p+vec2f(0.,89.38),t));}
- fn oceanSky(ray:vec3f,origin:vec3f,t:f32)->vec3f{let r=normalize(ray);let y=max(.025,r.y);let base=mix(vec3f(.72,.82,.86),vec3f(.19,.40,.65),pow(y,.45));let p=origin.xz+r.xz*(max(0.,95.-origin.y)/y);let density=smoothstep(.34,.59,cloudField(p,t))*smoothstep(.005,.065,max(0.,r.y));let shade=cloudField(p+vec2f(0.,11.),t);let cloud=mix(vec3f(.43,.51,.59),vec3f(1.,.98,.91),smoothstep(.36,.68,1.-shade));let solar=dot(r,vec3f(0.,.642788,.766044));let disc=smoothstep(.99986,.99996,solar);let halo=pow(max(0.,solar),180.);let haze=pow(max(0.,solar),12.);return mix(base,cloud,density)+vec3f(1.,.85,.59)*(disc*3.5+halo*.32+haze*.09)*(1.-density*.93);}
+ fn cloudDensity(p:vec3f,t:f32)->f32 {
+ let h=(p.y-78.)/48.;
+ if(h<=0. || h>=1.){return 0.;}
+ let q=p.xz*.014-vec2f(t*.018,t*.007)+vec2f(h*.18,h*.09);
+ let weather=cloudNoise(q*.32+vec2f(7.,3.));
+ let profile=smoothstep(0.,.16,h)*(1.-smoothstep(mix(.42,.78,weather),1.,h));
+ let shape=cloudField(p.xz+vec2f(h*13.,h*6.),t);
+ // Height-varying noise slices form a continuous three-dimensional field.
+ let z=h*5.;let k=floor(z);let f=fract(z);let u=f*f*(3.-2.*f);
+ let detail=mix(cloudNoise(q*4.+vec2f(k*17.3,k*9.1)),cloudNoise(q*4.+vec2f((k+1.)*17.3,(k+1.)*9.1)),u);
+ return profile*smoothstep(mix(.37,.48,weather),.69,shape-(1.-detail)*.12);
+ }
+ fn cloudSun(p:vec2f,t:f32)->f32 {
+ let sun=vec3f(0.,.642788,.766044);var tau=0.;
+ for(var j=0;j<4;j++){let h=78.+(f32(j)+.5)*12.;tau+=cloudDensity(vec3f(p.x,0.,p.y)+sun*(h/sun.y),t)*12./sun.y*.085;}
+ return .18+.82*exp(-tau);
+ }
+ fn oceanSky(ray:vec3f,origin:vec3f,t:f32)->vec3f {
+ let r=normalize(ray);let y=max(.025,r.y);let sun=vec3f(0.,.642788,.766044);
+ let base=mix(vec3f(.72,.82,.86),vec3f(.19,.40,.65),pow(y,.45));
+ let solar=dot(r,sun);let disc=smoothstep(.99986,.99996,solar);let halo=pow(max(0.,solar),180.);let haze=pow(max(0.,solar),12.);
+ let clear=base+vec3f(1.,.85,.59)*(disc*3.5+halo*.32+haze*.09);
+ if(abs(r.y)<0.00001){return clear;}
+ let slabA=(78.-origin.y)/r.y;let slabB=(126.-origin.y)/r.y;
+ let start=max(0.,min(slabA,slabB));let end=min(1600.,max(slabA,slabB));
+ if(end<=start){return clear;}
+ // Fixed world-distance sampling with a smoothly weighted final segment.
+ let ds=max(4.,(end-start)/48.);var trans=1.;var light=vec3f(0.);
+ let g=.45;let phase=(1.-g*g)/pow(max(.1,1.+g*g-2.*g*solar),1.5);
+ for(var j=0;j<48;j++){
+ let aDist=start+f32(j)*ds;let span=min(ds,end-aDist);if(span<=0.){break;}
+ let mid=aDist+span*.5;let p=origin+r*mid;let d=cloudDensity(p,t)*(1.-smoothstep(650.,1600.,mid));
+ if(d>0.){
+ let tau=(cloudDensity(p+sun*9.,t)+cloudDensity(p+sun*23.,t))*14.*.085;
+ let direct=exp(-tau);let a=1.-exp(-d*span*.085);
+ let shade=vec3f(.40,.49,.61)+vec3f(.60,.53,.40)*direct*(.65+.22*phase);
+ light+=trans*a*shade;trans*=1.-a;
+ if(trans<.015){break;}
+ }
+ }
+ return light+trans*clear;
+ }
  fn shaft(q:vec2f,t:f32,h:f32)->f32 {
  // Localized surface entry points, not infinite horizontal curtains.
  let cell=floor(q/18.);
@@ -522,7 +656,7 @@ async function initGPU(){try{
  let dx=bed(v.xz+vec2f(1.,0.))-bed(v.xz-vec2f(1.,0.));
  let dz=bed(v.xz+vec2f(0.,1.))-bed(v.xz-vec2f(0.,1.));
  let normal=normalize(vec3f(-dx,2.,-dz));let slope=1.-normal.y;
- let sediment=mix(vec3f(.27,.26,.21),vec3f(.52,.44,.31),cloudNoise(v.xz*.45));
+ let sediment=coastalMaterial(v,t);
  let material=mix(sediment,vec3f(.14,.23,.23),smoothstep(.12,.65,slope));
  let diffuse=.25+.75*max(0.,dot(normal,vec3f(0.,.642788,.766044)));
  let lit=vec3f(1.)-exp(-material*diffuse*cloudSun(v.xz,t)*2.8);
@@ -532,11 +666,11 @@ async function initGPU(){try{
  }
  fn slopes(p:vec2f,t:f32)->vec2f {return wave(p,t).yz;}
  fn micro(p:vec2f,t:f32)->vec2f{let a=dot(p,vec2f(4.2,2.1))-t*4.8;let b=dot(p,vec2f(-3.1,6.2))-t*5.7;let c=dot(p,vec2f(10.2,-7.3))-t*8.;return vec2f(.075,.038)*cos(a)+vec2f(-.038,.076)*cos(b)+vec2f(.026,-.019)*cos(c);}
- fn bottomLight(p:vec3f,r:vec3f,t:f32)->vec3f{let deep=vec3f(.025,.16,.20);if(r.y>=-.015){return deep;}var last=0.;for(var j=1u;j<=32u;j++){let d=f32(j)*.65;let q=p+r*d;if(q.y<=bed(q.xz)){var lo=last;var hi=d;for(var k=0u;k<5u;k++){let m=(lo+hi)*.5;let v=p+r*m;if(v.y>bed(v.xz)){lo=m;}else{hi=m;}}let v=p+r*((lo+hi)*.5);let h=max(0.,20.-v.y);let sand=mix(vec3f(.34,.28,.19),vec3f(.62,.53,.36),cloudNoise(v.xz*.65));let rip=.88+.12*sin(dot(v.xz,vec2f(3.4,1.7))+cloudNoise(v.xz*.32)*3.);let caustic=waveCaustic(v,t);let tr=exp(-vec3f(.075,.034,.022)*(h+d));return sand*rip*(.8+.45*caustic)*tr+deep*(vec3f(1.)-tr);}last=d;}return deep;}
+ fn bottomLight(p:vec3f,r:vec3f,t:f32)->vec3f{let deep=vec3f(.025,.16,.20);if(r.y>=-.015){return deep;}var last=0.;for(var j=1u;j<=32u;j++){let d=f32(j)*.65;let q=p+r*d;if(q.y<=bed(q.xz)){var lo=last;var hi=d;for(var k=0u;k<5u;k++){let m=(lo+hi)*.5;let v=p+r*m;if(v.y>bed(v.xz)){lo=m;}else{hi=m;}}let v=p+r*((lo+hi)*.5);let h=max(0.,surfaceY(v.xz,t)-v.y);let sand=coastalMaterial(v,t);let rip=.88+.12*sin(dot(v.xz,vec2f(3.4,1.7))+cloudNoise(v.xz*.32)*3.);let caustic=waveCaustic(v,t);let tr=exp(-vec3f(.075,.034,.022)*(h+d));return sand*rip*(.8+.45*caustic)*cloudSun(v.xz,t)*tr+deep*(vec3f(1.)-tr);}last=d;}return deep;}
 
  @fragment fn fs(i:V)->@location(0) vec4f {
  let ray=normalize(u.forward.xyz+u.right.xyz*i.uv.x/u.screen.x+u.up.xyz*(i.uv.y-.08)/u.screen.y);
- let t=u.screen.z;let localHeight=surfaceY(u.eye.xz,t);let near=1.-smoothstep(.25,1.25,abs(u.eye.y-localHeight));let eye=u.eye.xyz+ray*.035;let above=eye.y>=surfaceY(eye.xz,t);let sun=normalize(vec3f(0.,.642788,.766044));
+ let t=u.screen.z;let localHeight=surfaceY(u.eye.xz,t);let near=1.-smoothstep(.25,1.25,abs(u.eye.y-localHeight));let eye=u.eye.xyz;let above=eye.y>=localHeight;let sun=normalize(vec3f(0.,.642788,.766044));
  var hit=-1.;
  // Find the first intersection with the moving height field, then refine it.
  var prevD=0.;var prevF=eye.y-surfaceY(eye.xz,t);
@@ -544,9 +678,9 @@ async function initGPU(){try{
  if(hit<0. && ((above && ray.y<-.0001)||(!above && ray.y>.0001))){hit=max(.05,abs(eye.y-20.)/abs(ray.y));}
  let surface=hit>=0.;
  var col=vec3f(.008,.035,.052);
- if(above){col=oceanSky(ray,eye,t);}
+ if(above){if(!surface){col=oceanSky(ray,eye,t);}}
  else {let lengthRay=select(95.,hit,surface);let step=lengthRay/24.;var light=vec3f(0.);for(var j=0u;j<24u;j++){let d=(f32(j)+.5)*step;let p=eye+ray*d;let h=max(0.,surfaceY(p.xz,t)-p.y);let waterSun=-refract(-sun,vec3f(0.,1.,0.),1./1.333);let q=p.xz+h*waterSun.xz/waterSun.y;let beam=shaft(q,t,h)*select(0.,1.,p.y<=surfaceY(p.xz,t));light+=exp(-vec3f(.055,.027,.021)*d)*exp(-vec3f(.075,.034,.022)*h)*mix(vec3f(.052,.064,.068),vec3f(.025,.052,.065),smoothstep(0.,30.,h))*beam*step;}col=vec3f(1.)-exp(-light*1.35);}
- if(surface){let p=eye+ray*hit;let w=slopes(p.xz,t)+micro(p.xz,t)*(1.-smoothstep(15.,65.,hit));let n=normalize(vec3f(-w.x,1.,-w.y));let fresnel=.02+.98*pow(1.-abs(dot(ray,n)),5.);let glint=pow(max(0.,dot(reflect(ray,n),sun)),110.);var reflectedSky=oceanSky(reflect(ray,n),p,t);if(above){reflectedSky=sceneReflection(p,reflect(ray,n),t);}let sd=beachDistance(p.xz);let surf=beachSurf(sd,p.xz,t);let foam=max(smoothstep(.48,.85,length(w))*smoothstep(.53,.76,cloudNoise(p.xz*.8)),surf.x);var water=mix(vec3f(.025,.16,.20),reflectedSky,fresnel)+glint*vec3f(1.,.91,.72)*cloudSun(p.xz,t)+vec3f(.65,.78,.79)*foam*.45;if(above){let transmitted=refract(ray,n,1./1.333);let seaBase=mix(vec3f(.018,.12,.17),bottomLight(p,transmitted,t),.65);let reflectWeight=clamp(fresnel*.88+.08,.08,.92);water=mix(seaBase,reflectedSky*vec3f(.64,.79,.85),reflectWeight)+glint*vec3f(1.,.91,.72)*cloudSun(p.xz,t)*.55;water=mix(water,vec3f(.87,.96,.94),foam*.75);}if(!above){let facing=clamp(dot(ray,n),0.,1.);let transmitted=refract(ray,-n,1.333);let window=select(0.,1.-(.02+.98*pow(1.-facing,5.)),length(transmitted)>.001);let rip=sin(p.x*.85+p.z*.43+t*1.4+3.*w.x)*sin(p.z*.94-p.x*.28-t*1.1+3.*w.y);let crest=pow(1.-abs(rip),7.);let shimmer=pow(clamp(.5+2.2*(w.x+w.y),0.,1.),3.);let reflected= mix(vec3f(.035,.19,.25),vec3f(.19,.52,.61),shimmer);let sky=oceanSky(select(ray,transmitted,length(transmitted)>.001),p,t);water=mix(reflected,sky,window)+glint*.22;let trans=exp(-vec3f(.035,.018,.014)*hit);col=col+water*trans;}else{col=mix(water,vec3f(.28,.46,.54),1.-exp(-hit*.0015));}}
+ if(surface){let p=eye+ray*hit;let w=slopes(p.xz,t)*(1.-smoothstep(65.,220.,hit))+micro(p.xz,t)*(1.-smoothstep(15.,65.,hit));let n=normalize(vec3f(-w.x,1.,-w.y));let fresnel=.02+.98*pow(1.-abs(dot(ray,n)),5.);let glint=pow(max(0.,dot(reflect(ray,n),sun)),110.);var reflectedSky=vec3f(.035,.19,.25);if(above){reflectedSky=sceneReflection(p,reflect(ray,n),t);}let sd=beachDistance(p.xz);let surf=beachSurf(sd,p.xz,t);let foam=max(smoothstep(.48,.85,length(w))*smoothstep(.53,.76,cloudNoise(p.xz*.8)),surf.x);var water=mix(vec3f(.025,.16,.20),reflectedSky,fresnel)+glint*vec3f(1.,.91,.72)*cloudSun(p.xz,t)+vec3f(.65,.78,.79)*foam*.45;if(above){let transmitted=refract(ray,n,1./1.333);let seaBase=bottomLight(p,transmitted,t);let reflectWeight=clamp(fresnel,.02,1.);water=mix(seaBase,reflectedSky,reflectWeight)+glint*vec3f(1.,.91,.72)*cloudSun(p.xz,t)*.55;water=mix(water,vec3f(.87,.96,.94),foam*.75);}if(!above){let facing=clamp(dot(ray,n),0.,1.);let transmitted=refract(ray,-n,1.333);let window=select(0.,1.-(.02+.98*pow(1.-facing,5.)),length(transmitted)>.001);let rip=sin(p.x*.85+p.z*.43+t*1.4+3.*w.x)*sin(p.z*.94-p.x*.28-t*1.1+3.*w.y);let crest=pow(1.-abs(rip),7.);let shimmer=pow(clamp(.5+2.2*(w.x+w.y),0.,1.),3.);let reflected= mix(vec3f(.035,.19,.25),vec3f(.19,.52,.61),shimmer);let sky=oceanSky(select(ray,transmitted,length(transmitted)>.001),p,t);water=mix(reflected,sky,window)+glint*.22;let trans=exp(-vec3f(.035,.018,.014)*hit);col=col+water*trans;}else{col=water;if(hit>120.){let horizonSky=oceanSky(normalize(vec3f(ray.x,max(.001,abs(ray.y)),ray.z)),eye,t);col=mix(water,horizonSky,smoothstep(120.,420.,hit));}}}
  return vec4f(clamp(col,vec3f(0.),vec3f(1.)),1.);
  }
  `});
@@ -576,8 +710,48 @@ async function initGPU(){try{
  fn cloudHash(p:vec2f)->f32{return fract(sin(dot(p,vec2f(127.1,311.7)))*43758.5453);}
  fn cloudNoise(p:vec2f)->f32{let i=floor(p);let f=fract(p);let u=f*f*(3.-2.*f);return mix(mix(cloudHash(i),cloudHash(i+vec2f(1.,0.)),u.x),mix(cloudHash(i+vec2f(0.,1.)),cloudHash(i+vec2f(1.,1.)),u.x),u.y);}
  fn cloudField(p:vec2f,t:f32)->f32{let q=p*.014-vec2f(t*.018,t*.007);return .55*cloudNoise(q)+.28*cloudNoise(q*2.03)+.12*cloudNoise(q*4.1)+.05*cloudNoise(q*8.2);}
- fn cloudSun(p:vec2f,t:f32)->f32{return 1.-.72*smoothstep(.43,.72,cloudField(p+vec2f(0.,89.38),t));}
- fn oceanSky(ray:vec3f,origin:vec3f,t:f32)->vec3f{let r=normalize(ray);let y=max(.025,r.y);let base=mix(vec3f(.72,.82,.86),vec3f(.19,.40,.65),pow(y,.45));let p=origin.xz+r.xz*(max(0.,95.-origin.y)/y);let density=smoothstep(.34,.59,cloudField(p,t))*smoothstep(.005,.065,max(0.,r.y));let shade=cloudField(p+vec2f(0.,11.),t);let cloud=mix(vec3f(.43,.51,.59),vec3f(1.,.98,.91),smoothstep(.36,.68,1.-shade));let solar=dot(r,vec3f(0.,.642788,.766044));let disc=smoothstep(.99986,.99996,solar);let halo=pow(max(0.,solar),180.);let haze=pow(max(0.,solar),12.);return mix(base,cloud,density)+vec3f(1.,.85,.59)*(disc*3.5+halo*.32+haze*.09)*(1.-density*.93);}
+ fn cloudDensity(p:vec3f,t:f32)->f32 {
+ let h=(p.y-78.)/48.;
+ if(h<=0. || h>=1.){return 0.;}
+ let q=p.xz*.014-vec2f(t*.018,t*.007)+vec2f(h*.18,h*.09);
+ let weather=cloudNoise(q*.32+vec2f(7.,3.));
+ let profile=smoothstep(0.,.16,h)*(1.-smoothstep(mix(.42,.78,weather),1.,h));
+ let shape=cloudField(p.xz+vec2f(h*13.,h*6.),t);
+ // Height-varying noise slices form a continuous three-dimensional field.
+ let z=h*5.;let k=floor(z);let f=fract(z);let u=f*f*(3.-2.*f);
+ let detail=mix(cloudNoise(q*4.+vec2f(k*17.3,k*9.1)),cloudNoise(q*4.+vec2f((k+1.)*17.3,(k+1.)*9.1)),u);
+ return profile*smoothstep(mix(.37,.48,weather),.69,shape-(1.-detail)*.12);
+ }
+ fn cloudSun(p:vec2f,t:f32)->f32 {
+ let sun=vec3f(0.,.642788,.766044);var tau=0.;
+ for(var j=0;j<4;j++){let h=78.+(f32(j)+.5)*12.;tau+=cloudDensity(vec3f(p.x,0.,p.y)+sun*(h/sun.y),t)*12./sun.y*.085;}
+ return .18+.82*exp(-tau);
+ }
+ fn oceanSky(ray:vec3f,origin:vec3f,t:f32)->vec3f {
+ let r=normalize(ray);let y=max(.025,r.y);let sun=vec3f(0.,.642788,.766044);
+ let base=mix(vec3f(.72,.82,.86),vec3f(.19,.40,.65),pow(y,.45));
+ let solar=dot(r,sun);let disc=smoothstep(.99986,.99996,solar);let halo=pow(max(0.,solar),180.);let haze=pow(max(0.,solar),12.);
+ let clear=base+vec3f(1.,.85,.59)*(disc*3.5+halo*.32+haze*.09);
+ if(abs(r.y)<0.00001){return clear;}
+ let slabA=(78.-origin.y)/r.y;let slabB=(126.-origin.y)/r.y;
+ let start=max(0.,min(slabA,slabB));let end=min(1600.,max(slabA,slabB));
+ if(end<=start){return clear;}
+ // Fixed world-distance sampling with a smoothly weighted final segment.
+ let ds=max(4.,(end-start)/48.);var trans=1.;var light=vec3f(0.);
+ let g=.45;let phase=(1.-g*g)/pow(max(.1,1.+g*g-2.*g*solar),1.5);
+ for(var j=0;j<48;j++){
+ let aDist=start+f32(j)*ds;let span=min(ds,end-aDist);if(span<=0.){break;}
+ let mid=aDist+span*.5;let p=origin+r*mid;let d=cloudDensity(p,t)*(1.-smoothstep(650.,1600.,mid));
+ if(d>0.){
+ let tau=(cloudDensity(p+sun*9.,t)+cloudDensity(p+sun*23.,t))*14.*.085;
+ let direct=exp(-tau);let a=1.-exp(-d*span*.085);
+ let shade=vec3f(.40,.49,.61)+vec3f(.60,.53,.40)*direct*(.65+.22*phase);
+ light+=trans*a*shade;trans*=1.-a;
+ if(trans<.015){break;}
+ }
+ }
+ return light+trans*clear;
+ }
  fn shaft(q:vec2f,t:f32,h:f32)->f32 {
  // Localized surface entry points, not infinite horizontal curtains.
  let cell=floor(q/18.);
@@ -632,7 +806,7 @@ async function initGPU(){try{
  const leafEcho=new Float32Array(roots.length/4),leafFlash=new Float64Array(roots.length/4);leafFlash.fill(-Infinity);const leafStrength=new Float32Array(roots.length/4);const leafEchoBuffer=device.createBuffer({size:Math.max(4,leafEcho.byteLength),usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST});
  gpuTerrain={roots,leafEcho,leafFlash,leafStrength,leafEchoBuffer,leafPipeline,snowPipeline,leafBind,snowBind,leafBuffer,leafCount:roots.length/4,device,canvas,ctx,pipeline,uniform,bind,vertices,buffer,faces,depth:null,oceanPipeline,oceanBind};gpuStatus.textContent='WebGPU · Ocean lighting';device.lost.then(()=>{gpuTerrain=null;gpuStatus.textContent='GPU lost · Canvas fallback'});
  }catch(e){gpuStatus.textContent='Canvas fallback · '+e.message;}}
-function drawMesh(b,now,backgroundOnly=false){if(!gpuTerrain){if(!backgroundOnly)drawMeshCanvas(b,now);return;}try{const t=gpuTerrain,{device,canvas,ctx,vertices}=t;let scale=Math.min(1,1280/c.width,800/c.height);let width=Math.max(1,Math.round(c.width*scale)),height=Math.max(1,Math.round(c.height*scale));if(canvas.width!==width||canvas.height!==height||!t.depth){canvas.width=width;canvas.height=height;t.depth?.destroy();t.depth=device.createTexture({size:[width,height],format:'depth24plus',usage:GPUTextureUsage.RENDER_ATTACHMENT});}let i=0;if(!backgroundOnly)for(const {f,n} of t.faces){let strength=(terrainEcho(f[0],now)+terrainEcho(f[1],now)+terrainEcho(f[2],now))/3;for(const p of f){vertices.set(p.p,i);vertices.set(n,i+3);vertices[i+6]=strength;vertices[i+7]=p.k;i+=8;}}if(!backgroundOnly){if(!i)return;device.queue.writeBuffer(t.buffer,0,vertices,0,i);}if(!backgroundOnly&&running){for(let j=0;j<t.leafCount;j++){let k=j*4,p=[t.roots[k],t.roots[k+1]+2,t.roots[k+2]];if(dist(cam,p)>115){t.leafEcho[j]=0;continue;}for(const w of waves){let v=p.map((x,i)=>x-w.p[i]),d=Math.hypot(...v);if(!w.leafHits)w.leafHits=new Set();if(!w.leafHits.has(j)&&d<=w.max&&Math.abs(d-w.r)<3&&dot(v,w.b)/Math.max(.01,d)>w.angle&&fishLineClear(w.p,p)){t.leafFlash[j]=now;t.leafStrength[j]=Math.min(1,t.leafStrength[j]+modes[w.n].gain);w.leafHits.add(j);}}t.leafEcho[j]=terrainEcho({v:t.leafStrength[j],flash:t.leafFlash[j]},now);}device.queue.writeBuffer(t.leafEchoBuffer,0,t.leafEcho);}let focal=Math.min(W,H)*.9;device.queue.writeBuffer(t.uniform,0,new Float32Array([...viewEye(now),0,...b[0],0,...b[1],0,...b[2],0,2*focal/W,2*focal/H,now*.001,0]));const enc=device.createCommandEncoder(),pass=enc.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}],depthStencilAttachment:{view:t.depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}});if(!backgroundOnly){pass.setPipeline(t.oceanPipeline);pass.setBindGroup(0,t.oceanBind);pass.draw(3);pass.setPipeline(t.pipeline);pass.setBindGroup(0,t.bind);pass.setVertexBuffer(0,t.buffer);pass.draw(i/8);if(running&&cam[1]<19.7){pass.setPipeline(t.leafPipeline);pass.setBindGroup(0,t.leafBind);pass.setVertexBuffer(0,t.leafBuffer);pass.setVertexBuffer(1,t.leafEchoBuffer);pass.draw(84,t.leafCount);pass.setPipeline(t.snowPipeline);pass.setBindGroup(0,t.snowBind);pass.draw(6,3200);}}pass.end();device.queue.submit([enc.finish()]);g.drawImage(canvas,0,0,W,H);}catch(e){gpuTerrain=null;gpuStatus.textContent='Canvas fallback · '+e.message;if(!backgroundOnly)drawMeshCanvas(b,now);}}
+function drawMesh(b,now,backgroundOnly=false){if(!gpuTerrain){if(!backgroundOnly)drawMeshCanvas(b,now);return;}try{const t=gpuTerrain,{device,canvas,ctx,vertices}=t;let scale=Math.min(1,1280/c.width,800/c.height);let width=Math.max(1,Math.round(c.width*scale)),height=Math.max(1,Math.round(c.height*scale));if(canvas.width!==width||canvas.height!==height||!t.depth){canvas.width=width;canvas.height=height;t.depth?.destroy();t.depth=device.createTexture({size:[width,height],format:'depth24plus',usage:GPUTextureUsage.RENDER_ATTACHMENT});}let i=0;if(!backgroundOnly)for(const {f,n} of t.faces){let strength=(terrainEcho(f[0],now)+terrainEcho(f[1],now)+terrainEcho(f[2],now))/3;for(const p of f){vertices.set(p.p,i);vertices.set(n,i+3);vertices[i+6]=strength;vertices[i+7]=p.k;i+=8;}}if(!backgroundOnly){if(!i)return;device.queue.writeBuffer(t.buffer,0,vertices,0,i);}if(!backgroundOnly&&running){for(let j=0;j<t.leafCount;j++){let k=j*4,p=[t.roots[k],t.roots[k+1]+2,t.roots[k+2]];if(dist(cam,p)>115){t.leafEcho[j]=0;continue;}for(const w of waves){let v=p.map((x,i)=>x-w.p[i]),d=Math.hypot(...v);if(!w.leafHits)w.leafHits=new Set();if(!w.leafHits.has(j)&&d<=w.max&&Math.abs(d-w.r)<3&&dot(v,w.b)/Math.max(.01,d)>w.angle&&fishLineClear(w.p,p)){t.leafFlash[j]=now;t.leafStrength[j]=Math.min(1,t.leafStrength[j]+modes[w.n].gain);w.leafHits.add(j);}}t.leafEcho[j]=terrainEcho({v:t.leafStrength[j],flash:t.leafFlash[j]},now);}device.queue.writeBuffer(t.leafEchoBuffer,0,t.leafEcho);}let focal=Math.min(W,H)*.9;device.queue.writeBuffer(t.uniform,0,new Float32Array([...viewEye(now),0,...b[0],0,...b[1],0,...b[2],0,2*focal/W,2*focal/H,now*.001,0]));const enc=device.createCommandEncoder(),pass=enc.beginRenderPass({colorAttachments:[{view:ctx.getCurrentTexture().createView(),clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}],depthStencilAttachment:{view:t.depth.createView(),depthClearValue:1,depthLoadOp:'clear',depthStoreOp:'store'}});if(!backgroundOnly){pass.setPipeline(t.oceanPipeline);pass.setBindGroup(0,t.oceanBind);pass.draw(3);pass.setPipeline(t.pipeline);pass.setBindGroup(0,t.bind);pass.setVertexBuffer(0,t.buffer);pass.draw(i/8);if(running&&cam[1]<19.7){pass.setPipeline(t.leafPipeline);pass.setBindGroup(0,t.leafBind);pass.setVertexBuffer(0,t.leafBuffer);pass.setVertexBuffer(1,t.leafEchoBuffer);pass.draw(84,t.leafCount);pass.setPipeline(t.snowPipeline);pass.setBindGroup(0,t.snowBind);pass.draw(6,3200);}}pass.end();device.queue.submit([enc.finish()]);g.drawImage(canvas,0,0,W,H);}catch(e){gpuTerrain=null;gpuStatus.textContent='Canvas fallback · '+e.message;if(!backgroundOnly){waterScene(now);drawMeshCanvas(b,now);}}}
 initGPU();
 
 const recruitMesh=(()=>{const mesh=[];const whaleRings = [
